@@ -82,13 +82,26 @@ def _format_due(due: dict[str, Any] | None) -> str:
     return dt.strftime("%Y-%m-%d %H:%M")
 
 
+def _повтор(due: dict[str, Any] | None) -> str:
+    """Пометка повтора для строки задачи: « 🔁 каждое 20 число». У разовых — пусто.
+
+    Без неё по строке не отличить разовую задачу от повторяющейся, и агент,
+    перенося срок, не знает, что рискует снять повтор. Правило берём словами
+    Todoist (`due.string`) — так его видит и человек в приложении.
+    """
+    if not due or not due.get("is_recurring"):
+        return ""
+    правило = (due.get("string") or "").strip()
+    return f" 🔁 {правило}" if правило else " 🔁"
+
+
 def brief(task: dict[str, Any], люди: Люди | None = None) -> str:
     """Однострочное описание задачи для человека.
 
     С `люди` строка знает, чья задача: «→ я», «→ Анна». Без них — как раньше:
     у личных проектов исполнителя не бывает, и печатать там нечего.
     """
-    due = _format_due(task.get("due"))
+    due = _format_due(task.get("due")) + _повтор(task.get("due"))
     labels = " ".join(f"@{label}" for label in task.get("labels") or [])
     priority = task.get("priority") or 1  # 4 = p1 в UI
     flag = f" p{5 - priority}" if priority > 1 else ""
@@ -465,6 +478,7 @@ async def update_task(client: TodoistClient, task_id: str, **fields: Any) -> str
     payload = _task_payload(fields)
     payload.pop("parent_id", None)  # смену родителя делает move_task
     люди = await people_module.загрузить(client)
+    current: dict[str, Any] | None = None
     if люди.общие:
         current = await client.get(f"/tasks/{task_id}")
         отказ = _чужая_отказ(люди, current, "Менять")
@@ -483,8 +497,34 @@ async def update_task(client: TodoistClient, task_id: str, **fields: Any) -> str
     payload, note = _strip_premium(payload)
     if not payload:
         return "Нечего менять — не передано ни одного поля." + note
+    # Повтор до правки нужно знать заранее: после неё его уже не видно.
+    # Читаем только когда меняется срок — остальные правки повтор не трогают.
+    if "due_string" in payload and current is None:
+        current = await client.get(f"/tasks/{task_id}")
+    срок_до = dict((current or {}).get("due") or {})  # копия: ответ может быть тем же объектом
     task = await client.post(f"/tasks/{task_id}", json=payload)
-    return f"Обновлено: {brief(task, люди)}{note}"
+    return f"Обновлено: {brief(task, люди)}{note}{_повтор_снят(срок_до, task)}"
+
+
+def _повтор_снят(due_было: dict[str, Any], стало: dict[str, Any]) -> str:
+    """Громко сказать, если правка срока сняла повтор.
+
+    Todoist так устроен: срок простой датой («8 декабря») у повторяющейся
+    задачи заменяет правило целиком, и задача становится разовой. Ошибки
+    при этом нет, поэтому без этой строки повтор пропадал бы молча.
+
+    Перенести «только ближайший раз, правило оставить» документированным
+    путём API нельзя — поэтому не обещаем этого, а говорим, как вернуть.
+    """
+    if not due_было.get("is_recurring"):
+        return ""
+    if ((стало.get("due") or {}).get("is_recurring")):
+        return ""
+    правило = (due_было.get("string") or "").strip()
+    вернуть = (f" Вернуть: update_task с due_string «{правило}»." if правило
+               else " Вернуть его можно, передав правило повтора в due_string.")
+    return (f"\n⚠️ Повтор снят: задача была повторяющейся"
+            f"{f' («{правило}»)' if правило else ''}, теперь она разовая.{вернуть}")
 
 
 async def complete_task(client: TodoistClient, task_id: str, reopen: bool = False) -> str:

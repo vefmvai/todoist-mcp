@@ -7,4 +7,4 @@ from . import core
 from .client import TodoistClient, TodoistError
 
 __all__ = ["core", "TodoistClient", "TodoistError"]
-__version__ = "0.2.0"
+__version__ = "0.4.0"
